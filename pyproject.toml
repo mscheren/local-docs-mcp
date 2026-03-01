@@ -1,0 +1,14 @@
+[project]
+name = "bedrock-local-docs-mcp"
+version = "0.1.0"
+description = "Index documents from dedicated docs directory for access in Claude Code."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "boto3>=1.42.59",
+    "lancedb>=0.29.2",
+    "mcp[cli]>=1.26.0",
+    "pypdf>=6.7.4",
+    "python-docx>=1.2.0",
+    "tqdm>=4.67.3",
+]

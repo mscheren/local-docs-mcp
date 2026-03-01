@@ -1,0 +1,3 @@
+# Corporate firewall uses a private CA; use the OS trust store for all TLS
+# connections. This is the equivalent of `poetry.toml`'s [certificates] section.
+native-tls = true
