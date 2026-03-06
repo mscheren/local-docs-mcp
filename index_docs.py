@@ -179,10 +179,17 @@ def main():
     db = lancedb.connect(str(index_dir))
     tbl = open_or_create_table(db, args.table_name, DocChunk, args.rebuild)
 
+    if not args.rebuild:
+        existing = {r["source_path"] for r in tbl.search().limit(1_000_000).to_list()}
+    else:
+        existing = set()
+
     files = list(iter_files(docs_dir))
     added_rows = 0
 
     for path in tqdm(files, desc="Indexing"):
+        if str(path) in existing:
+            continue
         raw = read_text(path)
         chunks = chunk_text(raw)
         if not chunks:
