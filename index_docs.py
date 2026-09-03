@@ -9,11 +9,13 @@ import argparse
 import os
 import re
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List
 
 import boto3
 import lancedb
+from botocore.exceptions import SSOTokenLoadError, TokenRetrievalError, UnauthorizedSSOTokenError
 from docx import Document as DocxDocument
 from lancedb.pydantic import LanceModel, Vector
 from pypdf import PdfReader
@@ -125,6 +127,50 @@ def open_or_create_table(db, table_name: str, schema, rebuild: bool):
         return db.create_table(table_name, schema=schema)
 
 
+def verify_sso_token(session) -> None:
+    """Validate the SSO token before any destructive index operation.
+
+    A rebuild drops the existing table before re-indexing. If the SSO token has
+    expired, the first Bedrock embedding call only fails *after* the drop, which
+    leaves the index empty (the failure mode this check exists to prevent).
+
+    Resolving the cached token here checks its expiry up front -- refreshing it
+    where possible and raising otherwise -- without issuing a Bedrock request, so
+    an expired token aborts the run while the existing index is still intact.
+    Profiles that do not use SSO (e.g. static credentials) have no token to check
+    and are skipped.
+
+    Args:
+        session: A boto3 Session configured with the target profile.
+
+    Raises:
+        SystemExit: If the SSO token has expired and cannot be refreshed.
+    """
+    # boto3 exposes the SSO token only through the underlying botocore session.
+    token_provider = session._session.get_component("token_provider")
+    token = token_provider.load_token() if token_provider else None
+    if token is None:
+        return
+
+    try:
+        frozen = token.get_frozen_token()
+    except (TokenRetrievalError, UnauthorizedSSOTokenError, SSOTokenLoadError) as exc:
+        raise SystemExit(
+            "SSO token expired or unavailable; index left untouched. "
+            f"Refresh it with 'aws sso login' and retry. Details: {exc}"
+        ) from exc
+
+    expiration = getattr(frozen, "expiration", None)
+    if expiration is not None:
+        if expiration.tzinfo is None:
+            expiration = expiration.replace(tzinfo=timezone.utc)
+        if expiration <= datetime.now(timezone.utc):
+            raise SystemExit(
+                f"SSO token expired at {expiration.isoformat()}; index left untouched. "
+                "Refresh it with 'aws sso login' and retry."
+            )
+
+
 def main():
     """Entry point for the document indexing pipeline.
 
@@ -177,6 +223,12 @@ def main():
         vector: Vector(dims)
 
     db = lancedb.connect(str(index_dir))
+
+    # On a rebuild the table is dropped before re-indexing, so confirm the SSO
+    # token is valid first -- otherwise an expired token leaves an empty index.
+    if args.rebuild:
+        verify_sso_token(session)
+
     tbl = open_or_create_table(db, args.table_name, DocChunk, args.rebuild)
 
     if not args.rebuild:
